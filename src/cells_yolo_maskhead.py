@@ -112,6 +112,10 @@ class MaskHeadTrainStep(modellib.SaveableModule):
         dice   = dice_loss(y, t)
         loss   = bce + dice * 1.0
 
+        # needed when there are no boxes in a batch
+        if not torch.isfinite(loss):
+            loss = torch.zeros(1, requires_grad=True)[0]
+
         accuracy = ((y > 0) == t).float().mean()
         logs = {
             'loss': float(loss),
