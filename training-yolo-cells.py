@@ -25,6 +25,7 @@ def main(args:args.Namespace):
     train_yolo_on_cells(
         splitfile         = args.trainsplit,
         px_per_mm         = args.px_per_mm,
+        target_px_per_mm  = args.target_px_per_mm,
         inputsize         = args.inputsize,
         batchsize         = args.batchsize,
         epochs            = args.epochs,
@@ -50,6 +51,12 @@ def get_argparser() -> argparse.ArgumentParser:
         '--px-per-mm', 
         help     = 'Image resolution, single number or path to a file',
         required = True, 
+    )
+    parser.add_argument(
+        '--target-px-per-mm',
+        type     = float,
+        help     = 'Input images will be resized to this resolution',
+        required = False, 
     )
     parser.add_argument(
         '--reuse-yolo', 
