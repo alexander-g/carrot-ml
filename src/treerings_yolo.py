@@ -295,18 +295,11 @@ head:
 
   # extra block for higher resolution
   - [-1, 1, nn.Upsample, [None, 2, "nearest"]]
+  # concatenate with layer 2 for details
   - [[-1, 2], 1, Concat, [1]]
-  - [-1, 2, C3k2, [128, True]] # 19 (x/4)
+  - [-1, 2, C3k2, [128, True]] # 19 (P2/4)
 
-  # and cat them them together
-  - [10, 1, nn.Upsample, [None, 8, "bilinear"]]   # 20
-  - [-1, 1, Conv, [256, 1, 1]]                    # 21  dimensionality reduction
-  - [13, 1, nn.Upsample, [None, 4, "bilinear"]]   # 22
-  - [-1, 1, Conv, [256, 1, 1]]                    # 23  dimensionality reduction
-  - [16, 1, nn.Upsample, [None, 2, "bilinear"]]   # 24
-  - [[24, 23, 21, 19], 1, Concat, [1]]            # 25 (x/4)
-
-  # NOTE2SELF: SemanticSegment only uses the first two arguments
+    # NOTE2SELF: SemanticSegment uses only the first 2 inputs
   - [[-1, 13], 1, SemanticSegment, [nc]] # SemanticSegment
 '''
 
