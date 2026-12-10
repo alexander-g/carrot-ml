@@ -82,55 +82,39 @@ class CellsYOLO_Module(torch.nn.Module):
     
     def forward(
         self, 
-        x: torch.Tensor, 
-        full_tta:              bool  = True,
-        last_layer_tta_rounds: int   = 0, 
-        last_layer_tta_noise:  float = 0.25
+        x:          torch.Tensor, 
+        # will scale to internal px_per_mm if provided
+        px_per_mm:  tp.Optional[float] = None,
+        # mostly for testing
+        scale_back: bool = True,
+        # test-time augmentation (90deg rotation)
+        full_tta:   bool = True,
     ):
         assert x.ndim == 4
         B,C,H,W = x.shape
-        assert H <= self.inputsize and W <= self.inputsize, [self.inputsize, x.shape]
 
-        # pad to avoid misalignment errors
-        x = datalib.pad_to_minimum_size(x, self.inputsize)
+
+        if px_per_mm is not None:
+            x, (Hpad, Wpad) = scale_for_yolo(x, px_per_mm, self.px_per_mm)
+        else:
+            assert H <= self.inputsize and W <= self.inputsize, \
+                 [self.inputsize, x.shape]
+            # pad to avoid misalignment errors
+            # important for input images that are smaller than the patch size
+            x = datalib.pad_to_minimum_size(x, self.inputsize)
+        
+            # height and width after padding
+            Hpad, Wpad = x.shape[-2:]
 
         if full_tta:
             xrot = rot90(x, k=1, dims=[-2,-1])
             x = torch.cat([x, xrot], dim=0)
 
-        # output, _  = self.yolomodel(x)
-        per_layer_output:tp.List = []
-        for layer_i, layer in enumerate(self.yolomodel.model):
-            if type(layer.f) == int:
-                layer_input = \
-                    per_layer_output[layer.f] if len(per_layer_output) > 0 else x
-                layer_output = layer(layer_input)
-            else:
-                # multi-input
-                layer_inputs = [per_layer_output[i] for i in layer.f]
-                layer_output = layer(layer_inputs)
-            per_layer_output.append(layer_output)
-        output, _  = per_layer_output[-1]
+        output, _  = self.yolomodel(x)
         boxes      = output[...,:4]
         confidence = output[..., 4]
 
-        torch.manual_seed(0)
-        augment_boxes = [boxes]
-        augment_confidence = [confidence]
-        last_layer_inputs = layer_inputs
-        for i in range(last_layer_tta_rounds):
-            noisy_last_layer_inputs = [ 
-                inp * (torch.randn_like(inp)*last_layer_tta_noise +1) 
-                    for inp in last_layer_inputs  
-            ]
-            noisy_output,_   = layer(noisy_last_layer_inputs)
-            noisy_boxes      = noisy_output[...,:4]
-            noisy_confidence = noisy_output[..., 4]
-            augment_boxes.append(noisy_boxes)
-            augment_confidence.append(noisy_confidence)
-        boxes      = torch.cat(augment_boxes, dim=1)
-        confidence = torch.cat(augment_confidence, dim=1)
-        
+
         outputs = []
         for i in range(B):
             good         = confidence[i] > 0.25
@@ -138,9 +122,12 @@ class CellsYOLO_Module(torch.nn.Module):
             good_scores  = confidence[i, good]
 
             if full_tta:
-                more_good        = confidence[i+B] > 0.25
-                more_good_boxes  = boxes[i+B, more_good]
-                more_good_boxes  = datalib.rot90_coordinates(more_good_boxes.reshape(-1,2), x.shape[-2:], k=-1).reshape(more_good_boxes.shape)
+                more_good       = confidence[i+B] > 0.25
+                more_good_boxes = boxes[i+B, more_good]
+                more_good_boxes = \
+                    datalib       \
+                    .rot90_coordinates(more_good_boxes.reshape(-1,2), x.shape[-2:], k=-1) \
+                    .reshape(more_good_boxes.shape)
                 # bug: switch coordinates to ensure topleft-then-bottom-right
                 more_good_boxes  = more_good_boxes[:, [2,1,0,3] ]
                 more_good_scores = confidence[i+B, more_good]
@@ -158,8 +145,17 @@ class CellsYOLO_Module(torch.nn.Module):
             boxmasks = self.maskhead(x[i][None], [postnms_boxes])[0]
 
             fullmasks = \
-                convert_boxmasks_into_full_result((H,W), postnms_boxes, boxmasks > 0)
+                convert_boxmasks_into_full_result(x.shape[-2:], postnms_boxes, boxmasks > 0)
+            if px_per_mm is not None:
+                fullmasks = torch.nn.functional.interpolate(
+                    fullmasks[:,None],
+                    size          = (Hpad, Wpad),
+                    mode          = 'bilinear', 
+                    antialias     = True,
+                    align_corners = False
+                )[:,0]
             fullmasks = (fullmasks > 0)
+            fullmasks = fullmasks[..., :H, :W]
 
             instancemap = masks_to_instancemap(
                 fullmasks[:,None], 
@@ -172,6 +168,34 @@ class CellsYOLO_Module(torch.nn.Module):
         return outputs
 
 
+def scale_for_yolo(
+    x:                torch.Tensor, 
+    input_px_per_mm:  float, 
+    target_px_per_mm: float,
+) -> torch.Tensor:
+    assert x.ndim == 4
+    assert x.shape[1] == 3
+    
+    # pad equal width and height to avoid misalignment errors
+    # important for input images that are smaller than the patch size
+    x = datalib.pad_to_minimum_size(x, max(x.shape[-2:]))
+    
+    # original resolution/padded size
+    Hpad, Wpad = x.shape[-2:]
+
+    size  = x.shape[-1]
+    scale = target_px_per_mm / input_px_per_mm
+    # making sure size is a multiple of 32
+    new_size = 32 * round((size * scale) / 32)
+
+    x = torch.nn.functional.interpolate(
+        x, 
+        size          = (new_size, new_size),
+        mode          = 'bilinear', 
+        antialias     = True,
+        align_corners = False
+    )
+    return x, (Hpad, Wpad)
 
 
 def extras_for_yolo(

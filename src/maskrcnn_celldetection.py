@@ -8,11 +8,7 @@ import torch
 import torchvision
 
 from traininglib import datalib, modellib
-from traininglib.segmentation import (
-    grid_for_patches, 
-    paste_patch, 
-    get_patch_from_grid,
-)
+from traininglib.segmentation import grid_for_patches
 from traininglib import trainingloop
 from .cell_utils import delineate_instancemap, CellsDataset
 from .util import load_and_scale_image, resize_tensor
@@ -41,7 +37,7 @@ HARDCODED_DEFAULT_PATCHSIZE = 800
 
 
 
-
+# TODO: remove
 # basic mask rcnn
 class MaskRCNN_CellsModule(torch.nn.Module):
     def __init__(self, inputsize:int, **kw):
@@ -417,14 +413,19 @@ class MaskRCNN_Cells_CARROT(modellib.SaveableModule):
 
         # NOTE: scaling down already here for more memory efficient image loading
         scale = self.module.px_per_mm / px_per_mm
-        x, og_shape = load_and_scale_image(imagepath, scale)
-        
-        # image already scaled down, px_per_mm is now same as module's
-        px_per_mm = self.module.px_per_mm
-        x, grid, n, _ = self.prepare(x, px_per_mm)
+        if scale < 1.0:
+            x, og_shape = load_and_scale_image(imagepath, scale)
+            # image already scaled down, px_per_mm is now same as module's
+            px_per_mm = self.module.px_per_mm
+        else:
+            # working resolution is larger than the image resolution
+            # load normally, scale down in the module
+            x, og_shape = load_and_scale_image(imagepath, 1.0)
+
+        grid, slack, n = self.prepare_grid(x, px_per_mm)
         instancemap_patches = []
         for i in range(0, n, batchsize):
-            instancemaps = self.process_batch(x, grid, i, n, batchsize)
+            instancemaps = self.process_batch(x, px_per_mm, grid, i, batchsize)
             instancemap_patches.extend(instancemaps)
 
             if progress_callback is not None:
@@ -432,7 +433,7 @@ class MaskRCNN_Cells_CARROT(modellib.SaveableModule):
         stitched = stitch_and_relabel_instancemaps_from_grid(
             instancemap_patches, 
             grid, 
-            self.slack
+            slack
         )
         if outputshape is None:
             outputshape = og_shape
@@ -461,48 +462,74 @@ class MaskRCNN_Cells_CARROT(modellib.SaveableModule):
         return full_output.cpu().numpy()
 
     
-    def prepare(self, x:torch.Tensor, px_per_mm:float):
+    def prepare_grid(self, x:torch.Tensor, px_per_mm:float):
         assert x.ndim == 3 and x.shape[-1] == 3 and x.dtype==torch.uint8, \
             'Input must be a single RGB uint8 image in HWC format'
         
-        # training resolution vs input resolution ratio
-        scale = self.module.px_per_mm / px_per_mm
         # original size
         H,W = x.shape[:2]
-        # working size
-        h,w = int(H*scale), int(W*scale)
+        
+        # training resolution vs input resolution ratio
+        scale = self.module.px_per_mm / px_per_mm
+
+        patchsize = int(self.patchsize / scale)
+        slack     = max(int(self.slack / scale +1), 8)
+
+        shape = torch.tensor([H, W])
+        grid  = grid_for_patches(shape, patchsize, slack).long()
+        n     = grid.reshape(-1,4).shape[0]
+        
+        return grid, slack, n
+    
+
+    def prepare_batch(self, x_list:tp.List[torch.Tensor]) -> torch.Tensor:
+        x = torch.stack(x_list)
+
+        assert x.ndim == 4
+        assert x.dtype == torch.uint8
+        assert x.shape[-1] == 3
 
         device = self._device_indicator.device
         x = x.to(device)
+        x = x.permute(0,3,1,2) / 255
 
-        # to f32 CHW
-        x = x.permute(2,0,1) / 255
-        x = resize_tensor(x, (h,w), mode='bilinear', antialias=True)
-
-        shape = torch.tensor([h,w])
-        grid  = grid_for_patches(shape, self.patchsize, self.slack).long()
-        n     = grid.reshape(-1,4).shape[0]
-        
-        return x, grid, n, (H,W)
+        return x
     
     def process_batch(
         self, 
-        x:    torch.Tensor, 
-        grid: torch.Tensor, 
-        i:    int, 
-        n:    int,
+        x:         torch.Tensor, 
+        px_per_mm: float,
+        grid:      torch.Tensor, 
+        i:         int, 
         batchsize: int
     ) -> tp.List[torch.Tensor]:
+        n = grid.reshape(-1,4).shape[0]
+
         x_patches = []
         for j in range(i, min(i+batchsize, n)):
             gridcell = grid.reshape(-1,4)[j]
             x_patch  = get_patch_from_grid(x, grid, torch.tensor(j))
             x_patches.append(x_patch)
 
-        x_batch = torch.stack(x_patches)
-        output:torch.Tensor = self.module(x_batch)
+        x_batch = self.prepare_batch(x_patches)
+        output:torch.Tensor = self.module(x_batch, px_per_mm=px_per_mm)
         instancemaps = [item['instances'] for item in output]
         return instancemaps
+
+
+
+@torch.jit.script_if_tracing
+def get_patch_from_grid(
+    x:    torch.Tensor, 
+    grid: torch.Tensor, 
+    i:    torch.Tensor
+) -> torch.Tensor:
+    # assuming HWC
+    assert x.ndim == 3
+    assert x.shape[-1] == 3
+
+    patch = grid.reshape(-1, 4)[i].long()
+    return x[patch[0]:patch[2], patch[1]:patch[3], :]
 
 
 
