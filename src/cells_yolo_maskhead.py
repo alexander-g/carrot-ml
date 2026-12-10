@@ -46,6 +46,7 @@ class MaskHead(torch.nn.Module):
         x:torch.Tensor, 
         boxes:tp.List[torch.Tensor], 
         # only used during training to indicate presence of other boxes
+        # during inference the above `boxes` is used
         all_boxes:tp.Optional[tp.List[torch.Tensor]] = None
     ) -> tp.List[torch.Tensor]:
         assert x.ndim == 4

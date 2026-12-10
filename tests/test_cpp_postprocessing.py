@@ -391,7 +391,7 @@ def test_postprocessing_combined():
 
     # bug: areas also in og shape
     object_areas_scipy = scipy.ndimage.sum_labels(mask, labeled_mask, index=np.arange(expected_n_cells))
-    all_cellareas = np.array([c['area_px'] for c in output['cell_info']])
+    all_cellareas = np.array([c['area'] for c in output['cell_info']])
     assert object_areas_scipy.max() * 0.9 < all_cellareas.max()  # very approximate
 
 
