@@ -355,6 +355,7 @@ def train_yolo_on_cells(
     inputsize:         int,
     epochs:            int,
     batchsize:         int = 4,
+    target_px_per_mm:  float|None = None,
     weightsfile:       tp.Optional[str] = None,
     progress_callback: tp.Optional[tp.Callable[[float], None]] = None,
     outputdir:         str = 'checkpoints/',
@@ -366,6 +367,8 @@ def train_yolo_on_cells(
 ):
     outputdir = os.path.abspath(outputdir)
     os.makedirs(outputdir, exist_ok=True)
+
+    target_px_per_mm = target_px_per_mm or HARDCODED_GOOD_RESOLUTION
 
     verbose = (progress_callback is None)
     if not verbose:
@@ -404,7 +407,7 @@ def train_yolo_on_cells(
             splitfile        = splitfile, 
             patchsize        = inputsize, 
             px_per_mm        = px_per_mm,
-            target_px_per_mm = HARDCODED_GOOD_RESOLUTION,
+            target_px_per_mm = target_px_per_mm,
             cachedir         = cachedir,
         )
         dataset_yaml = convert_instance_dataset_for_yolo(dataset)
@@ -445,7 +448,7 @@ def train_yolo_on_cells(
             splitfile        = splitfile, 
             patchsize        = 480, 
             px_per_mm        = px_per_mm,
-            target_px_per_mm = HARDCODED_GOOD_RESOLUTION,
+            target_px_per_mm = target_px_per_mm,
             cachedir         = cachedir,
         )
 
@@ -467,7 +470,7 @@ def train_yolo_on_cells(
     # else maskhead already loaded above
 
     module = \
-        CellsYOLO_Module(yolo, head, px_per_mm=HARDCODED_GOOD_RESOLUTION).eval()
+        CellsYOLO_Module(yolo, head, px_per_mm=target_px_per_mm).eval()
     module.inputsize = inputsize
     carrotmodel = CellsYOLO_CARROT(module)
     carrotmodel.metadata = construct_model_metadata(

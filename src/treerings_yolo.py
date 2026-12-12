@@ -15,7 +15,7 @@ from traininglib import datalib
 
 from .cells_yolo import extras_for_yolo
 from .treeringmodel import Treerings_CARROT, TreeringsInference, TreeringsDataset
-from .util import load_and_scale_image, construct_model_metadata
+from .util import load_and_scale_image, construct_model_metadata, prepare_for_training
 
 
 
@@ -121,35 +121,53 @@ label_mapping:
 
 
 def train_yolo_on_treerings(
-    dataset_yaml: str, 
-    epochs:       int, 
-    inputsize:    int, 
-    batchsize:    int = 4,
-    weightsfile:  tp.Optional[str] = None,
-    progress_callback: tp.Optional[tp.Callable[[float], None]] = None,
-    verbose:      bool = False,
-    outputdir:    str = 'checkpoints/',
-    target_px_per_mm: float|None = None,
-    splitfile:    str | None = None,
+    dataset_yaml:      str, 
+    epochs:            int, 
+    inputsize:         int, 
+    batchsize:         int                             = 4,
+    weightsfile:       str|None                        = None,
+    progress_callback: tp.Callable[[float], None]|None = None,
+    verbose:           bool                            = False,
+    outputdir:         str                             = 'checkpoints/',
+    target_px_per_mm:  float|None                      = None,
+    splitfile:         str | None                      = None,
+    suffix:            str | None                      = None,
+    debug:             bool                            = False,
 ):
     assert outputdir is not None, 'outputdir currently required'
     outputdir = os.path.abspath(outputdir)
     os.makedirs(outputdir, exist_ok=True)
 
+    #run_name = time.strftime("%Y-%m-%d_%Hh%Mm%Ss_treerings")
+    #if suffix is not None:
+    #    run_name = f'{run_name}_{suffix}'
+
     if not verbose:
         ultralytics.utils.set_logging('ultralytics', verbose)
     
-    model = create_new_yolo_sem_model(weightsfile)
+    target_px_per_mm = target_px_per_mm or HARDCODED_GOOD_RESOLUTION
+    meta = construct_model_metadata(
+        modeltype = 'carrot-treerings',
+        dataset   = splitfile or dataset_yaml,
+    )
+
+    yolo        = create_new_yolo_sem_model(weightsfile)
+    module      = TreeringsYOLO_Module(yolo, px_per_mm=target_px_per_mm).eval()
+    carrotmodel = \
+        TreeringsYOLO_CARROT(TreeringsInference(module, patchsize=inputsize))
+
+    carrotmodel, paths = \
+        prepare_for_training(carrotmodel, outputdir, inputsize, epochs, suffix, debug, meta)
+
     if progress_callback is not None:
         on_epoch_end = lambda trainer: progress_callback(trainer.epoch / epochs)
-        model.add_callback("on_train_epoch_end", on_epoch_end)
+        yolo.add_callback("on_train_epoch_end", on_epoch_end)
 
     if not verbose:
-        model.overrides['plots'] = False
-    model.overrides['val'] = False
+        yolo.overrides['plots'] = False
+    yolo.overrides['val'] = False
 
-    run_name = time.strftime("%Y-%m-%d_%Hh%Mm%Ss_treerings")
-    results = model.train(
+    results = yolo.train(
         data    = dataset_yaml, 
         epochs  = epochs, 
         imgsz   = inputsize, 
@@ -160,38 +178,36 @@ def train_yolo_on_treerings(
         workers = 0, 
         batch   = batchsize, 
         verbose = verbose,
-        project = outputdir,
-        name    = run_name,
+        project = paths.checkpointdir,
+        name    = 'yolo',
     )
     # required for pickling:
-    model.clear_callback('on_train_epoch_end')
+    yolo.clear_callback('on_train_epoch_end')
 
-    # re-creating yolo, because it contains some crap
-    best_pt = os.path.join(outputdir, run_name, 'weights', 'best.pt')
-    model = ultralytics.YOLO(best_pt)
+    ok = carrotmodel.module.module._yolo[0].load_state_dict(yolo.state_dict())
+    print(ok)
+    carrotmodel.eval()
 
-    target_px_per_mm = target_px_per_mm or HARDCODED_GOOD_RESOLUTION
-    module = TreeringsYOLO_Module(model, px_per_mm=target_px_per_mm).eval()
-    carrotmodel = \
-        TreeringsYOLO_CARROT(TreeringsInference(module, patchsize=inputsize))
-    carrotmodel.metadata = construct_model_metadata(
-        modeltype = 'carrot-treerings',
-        dataset   = splitfile or dataset_yaml,
-    )
-    
-    savepath = os.path.join(outputdir, run_name, 'weights', f'{run_name}.pt.zip')
-    carrotmodel.save(savepath)
+    carrotmodel.metadata = meta
+    carrotmodel.save(paths.modelpath)
+    os.remove(paths.modelpath_tmp)
     return carrotmodel
 
 
-def create_new_yolo_sem_model(weightsfile:tp.Optional[str] = None,) -> ultralytics.YOLO:
+def create_new_yolo_sem_model(
+    weightsfile: tp.Optional[str] = None, 
+    remove_aux:  bool = False,
+) -> ultralytics.YOLO:
     # NOTE: do not use tempfile.TemporaryDirectory because it creates
     # random names and this changes the hash of the final model file
     tempdir = os.path.join(tempfile.gettempdir(), 'carrot-tmp-dir')
     model_yamlfile = os.path.join( tempdir, 'model.yaml' )
     try:
         os.makedirs(tempdir, exist_ok=True)
-        open(model_yamlfile, 'w').write(modified_model_yaml)
+        model_yaml = modified_model_yaml
+        if remove_aux:
+            model_yaml = __remove_aux_from_model_yaml(model_yaml)
+        open(model_yamlfile, 'w').write(model_yaml)
         model = ultralytics.YOLO(model_yamlfile)
     finally:
         shutil.rmtree(tempdir)
@@ -285,12 +301,24 @@ head:
 
   # extra block for higher resolution
   - [-1, 1, nn.Upsample, [None, 2, "nearest"]]
+  # concatenate with layer 2 for details
   - [[-1, 2], 1, Concat, [1]]
   - [-1, 2, C3k2, [128, True]] # 19 (P2/4)
 
-  - [[-1, 16, 13], 1, SemanticSegment, [nc]] # SemanticSegment
+    # NOTE2SELF: SemanticSegment uses only the first 2 inputs
+  - [[-1, 13], 1, SemanticSegment, [nc]] # SemanticSegment
 '''
 
+
+def __remove_aux_from_model_yaml(yaml:str) -> str:
+    lines = yaml.strip().split('\n')
+    last_line = lines[-1]
+    assert 'SemanticSegment' in last_line
+    assert '-1' in last_line
+    last_line = '  - [[-1], 1, SemanticSegment, [nc]]'
+    lines[-1] = last_line
+
+    return '\n'.join(lines)
 
 
 
