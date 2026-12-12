@@ -194,14 +194,20 @@ def train_yolo_on_treerings(
     return carrotmodel
 
 
-def create_new_yolo_sem_model(weightsfile:tp.Optional[str] = None,) -> ultralytics.YOLO:
+def create_new_yolo_sem_model(
+    weightsfile: tp.Optional[str] = None, 
+    remove_aux:  bool = False,
+) -> ultralytics.YOLO:
     # NOTE: do not use tempfile.TemporaryDirectory because it creates
     # random names and this changes the hash of the final model file
     tempdir = os.path.join(tempfile.gettempdir(), 'carrot-tmp-dir')
     model_yamlfile = os.path.join( tempdir, 'model.yaml' )
     try:
         os.makedirs(tempdir, exist_ok=True)
-        open(model_yamlfile, 'w').write(modified_model_yaml)
+        model_yaml = modified_model_yaml
+        if remove_aux:
+            model_yaml = __remove_aux_from_model_yaml(model_yaml)
+        open(model_yamlfile, 'w').write(model_yaml)
         model = ultralytics.YOLO(model_yamlfile)
     finally:
         shutil.rmtree(tempdir)
@@ -303,6 +309,16 @@ head:
   - [[-1, 13], 1, SemanticSegment, [nc]] # SemanticSegment
 '''
 
+
+def __remove_aux_from_model_yaml(yaml:str) -> str:
+    lines = yaml.strip().split('\n')
+    last_line = lines[-1]
+    assert 'SemanticSegment' in last_line
+    assert '-1' in last_line
+    last_line = '  - [[-1], 1, SemanticSegment, [nc]]'
+    lines[-1] = last_line
+
+    return '\n'.join(lines)
 
 
 
