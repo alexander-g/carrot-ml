@@ -132,15 +132,11 @@ def train_yolo_on_treerings(
     target_px_per_mm:  float|None                      = None,
     splitfile:         str | None                      = None,
     suffix:            str | None                      = None,
-    debug:             bool                            = False,
+    do_not_backup_code:bool                            = False,
 ):
     assert outputdir is not None, 'outputdir currently required'
     outputdir = os.path.abspath(outputdir)
     os.makedirs(outputdir, exist_ok=True)
-
-    #run_name = time.strftime("%Y-%m-%d_%Hh%Mm%Ss_treerings")
-    #if suffix is not None:
-    #    run_name = f'{run_name}_{suffix}'
 
     if not verbose:
         ultralytics.utils.set_logging('ultralytics', verbose)
@@ -151,23 +147,36 @@ def train_yolo_on_treerings(
         dataset   = splitfile or dataset_yaml,
     )
 
+    # this instance will be saved to file
     yolo        = create_new_yolo_sem_model(weightsfile)
     module      = TreeringsYOLO_Module(yolo, px_per_mm=target_px_per_mm).eval()
     carrotmodel = \
         TreeringsYOLO_CARROT(TreeringsInference(module, patchsize=inputsize))
 
-    carrotmodel, paths = \
-        prepare_for_training(carrotmodel, outputdir, inputsize, epochs, suffix, debug, meta)
+    carrotmodel, paths = prepare_for_training(
+        carrotmodel, 
+        outputdir, 
+        inputsize, 
+        epochs, 
+        suffix, 
+        do_not_backup_code, 
+        meta
+    )
+
+    # this instance will be used for training
+    # after training it contains some junk that causes issues when saving
+    # only the weights are transferred to the instance above
+    yolo2 = create_new_yolo_sem_model(weightsfile)
 
     if progress_callback is not None:
         on_epoch_end = lambda trainer: progress_callback(trainer.epoch / epochs)
-        yolo.add_callback("on_train_epoch_end", on_epoch_end)
+        yolo2.add_callback("on_train_epoch_end", on_epoch_end)
 
     if not verbose:
-        yolo.overrides['plots'] = False
-    yolo.overrides['val'] = False
+        yolo2.overrides['plots'] = False
+    yolo2.overrides['val'] = False
 
-    results = yolo.train(
+    results = yolo2.train(
         data    = dataset_yaml, 
         epochs  = epochs, 
         imgsz   = inputsize, 
@@ -181,16 +190,16 @@ def train_yolo_on_treerings(
         project = paths.checkpointdir,
         name    = 'yolo',
     )
-    # required for pickling:
-    yolo.clear_callback('on_train_epoch_end')
 
-    ok = carrotmodel.module.module._yolo[0].load_state_dict(yolo.state_dict())
+    ok = carrotmodel.module.module._yolo[0].load_state_dict(yolo2.state_dict())
     print(ok)
     carrotmodel.eval()
 
     carrotmodel.metadata = meta
     carrotmodel.save(paths.modelpath)
-    os.remove(paths.modelpath_tmp)
+    if paths.modelpath_tmp is not None:
+        # None if not backing up code
+        os.remove(paths.modelpath_tmp)
     return carrotmodel
 
 
@@ -426,12 +435,13 @@ def start_training_from_carrot(
     carrotmodel = train_yolo_on_treerings(
         dataset_yaml, 
         epochs, 
-        inputsize         = patchsize, 
-        weightsfile       = weightsfile, 
-        progress_callback = progress_callback,
-        verbose           = False,
-        outputdir         = cachedir,
-        splitfile         = splitfile,
+        inputsize          = patchsize, 
+        weightsfile        = weightsfile, 
+        progress_callback  = progress_callback,
+        verbose            = False,
+        outputdir          = cachedir,
+        splitfile          = splitfile,
+        do_not_backup_code = True
     )
     return carrotmodel
 
