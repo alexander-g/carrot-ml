@@ -46,6 +46,7 @@ class MaskHead(torch.nn.Module):
         x:torch.Tensor, 
         boxes:tp.List[torch.Tensor], 
         # only used during training to indicate presence of other boxes
+        # during inference the above `boxes` is used
         all_boxes:tp.Optional[tp.List[torch.Tensor]] = None
     ) -> tp.List[torch.Tensor]:
         assert x.ndim == 4
@@ -111,6 +112,10 @@ class MaskHeadTrainStep(modellib.SaveableModule):
         # loss   = bce + mgn * 0.1
         dice   = dice_loss(y, t)
         loss   = bce + dice * 1.0
+
+        # needed when there are no boxes in a batch
+        if not torch.isfinite(loss):
+            loss = torch.zeros(1, requires_grad=True)[0]
 
         accuracy = ((y > 0) == t).float().mean()
         logs = {

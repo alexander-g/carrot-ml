@@ -3,7 +3,6 @@ import tempfile
 
 from src.cells_yolo import (
     CellsYOLO_Module, 
-    CellsYOLO_Module, 
     MaskRCNN_Cells_CARROT,
     box_overlap_matrix,
     box_overlap_filter,
@@ -51,6 +50,25 @@ def test_treerings_inference():
 
 
 
+def test_cells_module_internal_scaling():
+    m = ultralytics.YOLO('vendor/ultralytics/ultralytics/cfg/models/26/yolo26.yaml')
+    inputsize = m.args['imgsz']
+    head   = MaskHead()
+    module = CellsYOLO_Module(m, head, px_per_mm=250).eval().requires_grad_(False)
+
+    # np.random.seed(3)
+    for i in range(10):
+        inputsize = np.random.randint(300, 1000)
+        inputreso = np.random.uniform(200, 3000)
+        print(inputsize, inputreso)
+
+        x = torch.rand([1,3,inputsize, inputsize])
+        output = module(x, px_per_mm=inputreso, full_tta=False)
+        assert output[0]['instances'].shape == (inputsize, inputsize)
+
+
+
+
 def test_cells_inference():
     m = ultralytics.YOLO('vendor/ultralytics/ultralytics/cfg/models/26/yolo26.yaml')
     inputsize = m.args['imgsz']
@@ -76,6 +94,49 @@ def test_cells_inference():
 
     # dont fail
     model.process_image(imagepath, px_per_mm=250)
+
+
+def test_cells_yolo_module_odd_input_size():
+    '''a bit rigorous odd input test, module has to pad, then crop not simply scale down'''
+
+    H,W = 489,640
+    x = torch.zeros([1,3,H,W])
+
+    class YOLO_Mock(torch.nn.Module):
+        args = {
+            'task':  'detect',
+        }
+
+        class Model(torch.nn.Module):
+            args = {'imgsz': 800}
+
+            def forward(self, x):
+                output = torch.zeros([1,10, 5])
+                # confidence
+                output[:,:2,4] = 0.9
+                # boxes
+                output[:,:2,:4] = torch.tensor([
+                    [10,10,50,50],
+                    [620,470,630,485]
+                ])
+                return output, None
+        
+        model = Model()
+
+    class MaskHeadMock(torch.nn.Module):
+        def forward(self, x, boxes):
+            return torch.ones([1, 2, 64, 64])
+
+
+    module = CellsYOLO_Module(YOLO_Mock(), MaskHeadMock(), px_per_mm=250).eval()
+    output = module(x, full_tta=False, px_per_mm=250)[0]['instances']
+    assert output.shape == (H,W)
+    assert len(torch.unique(output)) == 3
+
+    assert torch.any(output[480:])
+    assert output[480, 625] > 0
+
+
 
 
 def test_stitch_and_relabel_instancemaps_from_grid_bug():

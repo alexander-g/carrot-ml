@@ -5,6 +5,8 @@ import json
 import os
 import subprocess
 import sys
+import time
+import tempfile
 import typing as tp
 import zipfile
 
@@ -13,6 +15,8 @@ import onnx
 import PIL.Image
 import tifffile
 import torch
+
+from traininglib import modellib, util
 
 
 # first height, then width
@@ -29,17 +33,24 @@ def load_image(imagepath:str, mode:str='RGB') -> torch.Tensor:
     )
 
 def resize_tensor(
-    x:     torch.Tensor, 
-    shape: Shape, 
-    mode:  str,
+    x:             torch.Tensor, 
+    shape:         Shape, 
+    mode:          str,
     align_corners: tp.Optional[bool] = None,
+    antialias:     bool              = False,
 ) -> torch.Tensor:
     assert len(x.shape) in [3,4]
 
     x0 = x
     if len(x0.shape) == 3:
         x = x[np.newaxis]
-    y = torch.nn.functional.interpolate(x, shape, mode=mode, align_corners=align_corners)
+    y = torch.nn.functional.interpolate(
+        x, 
+        shape, 
+        mode          = mode, 
+        align_corners = align_corners, 
+        antialias     = antialias
+    )
     if len(x0.shape) == 3:
         y = y[0]
     return y
@@ -55,7 +66,7 @@ def load_and_scale_image(path:str, scale:float = 1.0) -> ImageAndOGShape:
         x   = x.permute(2,0,1)
         H,W = x.shape[-2:]
         newshape = ( int(H * scale), int(W * scale) )
-        x = resize_tensor(x, newshape, 'bilinear')
+        x = resize_tensor(x, newshape, mode='bilinear', antialias=True)
         x = x.permute(1,2,0)
         return x, (H,W)
 
@@ -91,7 +102,7 @@ def load_and_scale_tiff(path:str, scale:float, patchsize:int=10240) -> ImageAndO
             j__ = min(int((j + w) * scale), result.shape[2])
 
             newpatchshape = (i__ - i_, j__ - j_)
-            patch = resize_tensor(patch, newpatchshape, 'bilinear')
+            patch = resize_tensor(patch, newpatchshape, 'bilinear', antialias=True)
 
             result[:, i_:i__, j_:j__] = patch[:3]
 
@@ -180,7 +191,27 @@ def construct_model_metadata(
     }
 
 
+def get_model_weights_version(modelpath:str) -> str:
+    '''SHA256 of the state dict and training date'''
+    meta = read_model_metadata(modelpath)
+    date: str = meta.get('training-time', '')[:len('YYYY-MM-DD')]
+    date = date or 'unknown'
+
+    model = modellib.load_model(modelpath)
+    state = model.state_dict()
+
+    tempdir = tempfile.TemporaryDirectory()
+    path    = os.path.join(tempdir.name, 'model.sd')
+    torch.save(state, path)
+
+    with open(path, "rb") as f:
+        sha256 = hashlib.file_digest(f, "sha256").hexdigest()
+
+    return f'{date}:{sha256}'
+
+
 def get_model_version(modelpath:str) -> str:
+    '''SHA256 of the model file and training/repo date'''
     with open(modelpath, "rb") as f:
         sha256 = hashlib.file_digest(f, "sha256").hexdigest()
     
@@ -229,7 +260,7 @@ def git_version(folder: str) -> str|None:
         dirty = bool(git(folder, "status", "--porcelain"))
 
         return f"{date}:{commit_hash}{'-dirty' if dirty else ''}"
-    except subprocess.CalledProcessError:
+    except (subprocess.CalledProcessError, FileNotFoundError):
         return None
 
 
@@ -282,4 +313,45 @@ def verify_reproducibility(args: tp.Any) -> list[str]:
 
     return errors
 
+
+def generate_output_name(
+    checkpointdir: str, 
+    inputsize:     int, 
+    epochs:        int, 
+    suffix:        str|None
+) -> tp.Tuple[str,str]:
+    '''Construct a standardized name, containing current time and some config parameters'''
+    date = time.strftime('%Y-%m-%d')
+    tod  = time.strftime('%Hh%Mm%Ss')
+    sufx = (f'_{suffix}' if suffix else '')
+    path = f'{checkpointdir}/{date}_{tod}_{inputsize}px_{epochs}e{sufx}'
+    name = f'{date}_{sufx}'
+    return path, name
+
+def prepare_for_training(
+    model:         'modellib.SaveableModule',  # needs to be a string
+    checkpointdir: str, 
+    inputsize:     int, 
+    epochs:        int, 
+    suffix:        str|None,
+    debug:         bool,
+    meta:          dict[str,str]|None = None
+) -> tp.Tuple[torch.nn.Module, util.CheckpointPaths]:
+    '''Some housekeeping tasks before training starts'''
+    destination, name = generate_output_name(checkpointdir, inputsize, epochs, suffix)
+    modelpath = os.path.join(destination, name)
+    modelpath_tmp = None
+    if not debug:
+        print('Output directory:', destination)
+        util.backup_code(destination)
+        #save already now and immediately reload
+        #to avoid inconsistencies if the source code changes during training
+        modelpath_tmp = model.save(f'{modelpath}.tmp')
+        model         = modellib.load_model( modelpath_tmp ).train()
+        if meta is not None:
+            with open(os.path.join(destination, 'meta.json'), 'w') as f:
+                json.dump(meta, f)
+    else:
+        print('No checkpoint')
+    return model, util.CheckpointPaths(destination, modelpath, modelpath_tmp)
 

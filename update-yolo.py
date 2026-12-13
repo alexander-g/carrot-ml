@@ -56,14 +56,16 @@ def update(args:argparse.Namespace):
         m = modellib.load_model(args.model)
         clsname = m.__class__.__name__
         if clsname == 'TreeringsYOLO_CARROT':
-            yolomodel = create_new_yolo_sem_model()
+            yolomodel = create_new_yolo_sem_model(remove_aux=True)
             px_per_mm = m.module.module.px_per_mm
             patchsize = m.module.patchsize
             inference = TreeringsInference(
                 TreeringsYOLO_Module(yolomodel, px_per_mm),
                 patchsize = patchsize,
             ).eval()
-            status = inference.load_state_dict(m.module.state_dict())
+            state_dict = m.module.state_dict()
+            state_dict = remove_aux_head_from_statedict(state_dict)
+            status = inference.load_state_dict(state_dict)
             print(status)
             CARROT_cls = TreeringsYOLO_CARROT
 
@@ -126,6 +128,9 @@ def recreate_maskhead_from_carrotptzip(path:str):
     maskhead    = MaskHead(**maskhead_kw)
     status      = maskhead.load_state_dict(old_maskhead.state_dict())
     return maskhead
+
+def remove_aux_head_from_statedict(sd:dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    return {k:v for k,v in sd.items() if '.aux_head.' not in k}
 
 
 def get_argparser() -> argparse.ArgumentParser:

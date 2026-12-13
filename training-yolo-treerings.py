@@ -22,6 +22,7 @@ def main(args:args.Namespace):
         patchsize = args.inputsize, 
         px_per_mm = args.px_per_mm, 
         outputdir = './cache/',
+        target_px_per_mm = args.target_px_per_mm,
     )
 
     pretrained = args.pretrained
@@ -31,11 +32,14 @@ def main(args:args.Namespace):
     
     carrotmodel = train_yolo_on_treerings(
         dataset_yaml, 
-        epochs      = args.epochs, 
-        inputsize   = args.inputsize, 
-        weightsfile = pretrained, 
-        verbose     = True,
-        splitfile   = args.trainsplit,
+        epochs             = args.epochs, 
+        inputsize          = args.inputsize, 
+        weightsfile        = pretrained, 
+        verbose            = True,
+        splitfile          = args.trainsplit,
+        target_px_per_mm   = args.target_px_per_mm,
+        suffix             = args.suffix,
+        do_not_backup_code = args.debug,
     )
 
 
@@ -52,6 +56,12 @@ def get_argparser() -> argparse.ArgumentParser:
         '--px-per-mm', 
         help     = 'Image resolution, single number or path to a file',
         required = True, 
+    )
+    parser.add_argument(
+        '--target-px-per-mm',
+        type     = float,
+        help     = 'Input images will be resized to this resolution',
+        required = False, 
     )
     parser.add_argument(
         '--pretrained', 
