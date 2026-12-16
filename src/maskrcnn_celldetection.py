@@ -578,14 +578,17 @@ def IoU_matrix(a:torch.Tensor, b:torch.Tensor, zero_out_zero:bool) -> torch.Tens
 
 
 # y0,x0,y1,x1
-Box = tp.Tuple[int,int,int,int]
-
+Box_YXYX = tp.Tuple[int,int,int,int]
+# x0,y0,x1,y1
+Box_XYXY = tp.Tuple[int,int,int,int]
+# y,x,h,w
+Box_YXHW = tp.Tuple[int,int,int,int]
 
 def relabel_instancemaps(
     map0:        torch.Tensor, 
     map1:        torch.Tensor,
-    overlapbox0: Box,
-    overlapbox1: Box,
+    overlapbox0: Box_YXYX,
+    overlapbox1: Box_YXYX,
     next_value:  int,
     minimum_iou: float = 0.1,
 ) -> torch.Tensor:
@@ -661,7 +664,7 @@ def stitch_and_relabel_instancemaps_from_grid(
             gridcell0 = grid[i,j-1]
             gridcell1 = grid[i,j]
             overlap   = compute_overlap(gridcell0, gridcell1) # type: ignore
-            x0,y0,w,h = overlap
+            y0,x0,h,w = overlap
             overlap0  = (x0 - gridcell0[1], y0 - gridcell0[0], w, h)
             overlap1  = (x0 - gridcell1[1], y0 - gridcell1[0], w, h)
             instancemap0 = instancemaps[i*W + j-1]
@@ -669,7 +672,15 @@ def stitch_and_relabel_instancemaps_from_grid(
             next_value = max(next_value, instancemap0.max() + 1)
             instancemap1 = \
                 relabel_instancemaps(instancemap0, instancemap1, overlap0, overlap1, next_value)
-            instancemaps[i*W + j] = instancemap1
+            instancemap0, instancemap1 = \
+                union_instancemaps_at_overlap(
+                    instancemap0, 
+                    instancemap1, 
+                    tuple(gridcell0), 
+                    tuple(gridcell1)
+                )
+            instancemaps[i*W + j-1] = instancemap0
+            instancemaps[i*W + j]   = instancemap1
         
         gridcell_row_i = torch.cat([grid[i,0,:2], grid[i,-1,2:]], dim=-1)
         row_shape = tuple(grid[0,-1,2:])
@@ -684,7 +695,7 @@ def stitch_and_relabel_instancemaps_from_grid(
             gridcell0 = grid_rows[i-1]
             gridcell1 = gridcell_row_i
             overlap   = compute_overlap(gridcell0, gridcell1) # type: ignore
-            x0,y0,w,h = overlap
+            y0,x0,h,w = overlap
             overlap0  = (x0 - gridcell0[1], y0 - gridcell0[0], w, h)
             overlap1  = (x0 - gridcell1[1], y0 - gridcell1[0], w, h)
             instancemap_row_i = relabel_instancemaps(
@@ -694,6 +705,13 @@ def stitch_and_relabel_instancemaps_from_grid(
                 overlap1,
                 next_value,
             )
+            instancemap_rows[i-1], instancemap_row_i = \
+                union_instancemaps_at_overlap(
+                    instancemap_rows[i-1],
+                    instancemap_row_i,
+                    tuple(gridcell0),
+                    tuple(gridcell1),
+                )
         instancemap_rows.append(instancemap_row_i)
         grid_rows.append(gridcell_row_i)
 
@@ -713,9 +731,9 @@ def stitch_and_relabel_instancemaps_from_grid(
 
 
 def compute_overlap(
-    box0: Box, 
-    box1: Box,
-) -> Box:
+    box0: Box_YXYX, 
+    box1: Box_YXYX,
+) -> Box_YXHW:
     y0_0, x0_0, y1_0, x1_0 = box0
     y0_1, x0_1, y1_1, x1_1 = box1
 
@@ -727,8 +745,36 @@ def compute_overlap(
     overlap_width  = max(0, intersect_x1 - intersect_x0)
     overlap_height = max(0, intersect_y1 - intersect_y0)
 
-    overlap_box = (intersect_x0, intersect_y0, overlap_width, overlap_height)
+    overlap_box = (intersect_y0, intersect_x0, overlap_height, overlap_width)
     return overlap_box
+
+def union_instancemaps_at_overlap(
+    instancemap0: torch.Tensor,
+    instancemap1: torch.Tensor,
+    gridcell0:    Box_YXYX,
+    gridcell1:    Box_YXYX
+) -> tp.Tuple[torch.Tensor, torch.Tensor]:
+    '''Combine two instancemaps, using non-zero pixels of either map.
+       Inputs are modified. '''
+    assert instancemap0.ndim == 2
+    
+
+    # overlap in absolute coordinates
+    overlap   = compute_overlap(gridcell0, gridcell1)
+    y0,x0,h,w = overlap
+    # overlaps within the two instancemaps
+    overlap0  = (x0 - gridcell0[1], y0 - gridcell0[0], w, h)
+    overlap1  = (x0 - gridcell1[1], y0 - gridcell1[0], w, h)
+
+    crop0 = instancemap0[overlap0[1]:, overlap0[0]:][:h, :w]
+    crop1 = instancemap1[overlap1[1]:, overlap1[0]:][:h, :w]
+
+    union = torch.stack([crop0, crop1]).max(0).values
+    instancemap0[overlap0[1]:, overlap0[0]:][:h, :w] = union
+    instancemap1[overlap1[1]:, overlap1[0]:][:h, :w] = union
+
+    return instancemap0, instancemap1
+
 
 
 def start_training_from_carrot(

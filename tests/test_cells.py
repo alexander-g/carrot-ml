@@ -1,4 +1,4 @@
-from src.maskrcnn_celldetection import relabel_instancemaps
+from src.maskrcnn_celldetection import relabel_instancemaps, union_instancemaps_at_overlap
 
 import torch
 
@@ -39,4 +39,23 @@ def test_relabel_instancemaps_filter_out_small_overlaps():
     assert not set(torch.unique(new_x1)[1:].numpy()).intersection(torch.unique(x0).numpy()), 'single pixel overlap should have been ignored'
     assert len(torch.unique(new_x1)) == 3   # 2+background
     print(torch.unique(new_x1, return_counts=True))
+
+
+def test_union_instancemaps():
+    x0 = torch.zeros([100,100], dtype=torch.int32)
+    x1 = torch.zeros([100,100], dtype=torch.int32)
+
+    # y first, x second
+    cell0 = (400,400,500,500)
+    cell1 = (480,400,580,500)
+
+    x0[10:, 10:][:10,:10] = 2  # not in overlap
+    x0[80:, 80:][:10,:10] = 3  # in overlap
+    x1[ 5:, 80:][:10,:10] = 3  # in overlap
+
+
+    y0, y1 = union_instancemaps_at_overlap(x0, x1, cell0, cell1)
+    assert (y0 == 3).sum() == 10*10 + 5*10
+    assert (y0 == 3).sum() == (y1 == 3).sum()
+
 
