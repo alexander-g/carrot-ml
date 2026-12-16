@@ -5,6 +5,8 @@ import type {
     CARROT_Meta,
 } from "./carrot-model.d.ts"
 
+import { patchwise_inference } from './image_grid.ts'
+
 
 
 class CARROT_CellsModel implements CARROT_Model {
@@ -14,6 +16,9 @@ class CARROT_CellsModel implements CARROT_Model {
         progress_callback?: (status: { i: number; n: number; }) => Promise<void> | void
     ): Promise<CARROT_Output | Error> {
         console.log('CARROT-CELLS')
+
+        patchwise_inference(image)
+
         return new Error('TODO')
     }
 

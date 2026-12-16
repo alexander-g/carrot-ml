@@ -1,10 +1,32 @@
 {
+    "imports": {
+        // to hell with jsr
+        "asserts":   "https://esm.sh/jsr/@std/assert@1.0.17",
+        "mock":      "https://esm.sh/jsr/@std/testing@1.0.17/mock?deps=@jsr/std__assert@1.0.17",
+
+        "wasm-big-image":      "https://raw.githubusercontent.com/alexander-g/wasm-big-image/refs/tags/v2026-12-19/wasm-big-image.js",
+        "wasm-big-image-d-ts": "https://raw.githubusercontent.com/alexander-g/wasm-big-image/refs/tags/v2026-12-19/wasm-big-image.d.ts",
+
+        
+        "baseutils": "https://raw.githubusercontent.com/alexander-g/DigIT-Base-UI/7dcbc00a85287c118d95da89d030b9d815976033/frontend/ts/util.ts",
+    },
+    "lock": {
+        "path": "deno.lock",
+        "frozen": true
+    },
     "compilerOptions": {
         //to make sure that [][0] gives undefined
         "noUncheckedIndexedAccess": true
     },
-    "lock": false,
     "tasks" : {
-        "cache": "deno cache ./cpp/dep.ts ./tests/dep.ts && (deno bundle notafile.ts 2&> /dev/null || true)"
+        // "cache": "deno cache ./cpp/dep.ts ./tests/dep.ts && (deno bundle notafile.ts 2&> /dev/null || true)"
+        
+        "install": "deno install && deno task install-bundle",
+
+        // still need to add --frozen=false after task: "deno task --frozen=false install-update"
+        "install-update": "deno install --frozen=false",
+
+        // to download esbuild
+        "install-bundle": "(deno bundle notafile.ts 2&> /dev/null || true)",
     }
 }

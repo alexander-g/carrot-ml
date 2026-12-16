@@ -1,7 +1,7 @@
 import { AreaOfInterest } from "../cpp/carrot-wasm-postprocessing.d.ts";
 import { initialize } from "../cpp/carrot-wasm-postprocessing.ts"
 
-import { asserts } from "./dep.ts"
+import * as asserts from "asserts"
 
 
 

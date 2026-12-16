@@ -17,7 +17,7 @@ import {
     is_object,
     has_number_property,
     has_property_of_type,
-} from "./dep.ts"
+} from "baseutils"
 
 
 

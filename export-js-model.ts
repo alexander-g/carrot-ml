@@ -65,6 +65,22 @@ function copy_files_for_bundling(
     return new_entrypoint
 }
 
+function replace_to_binary_fn(src:string): string {
+    const new_fn:string = `
+
+var __toBinary_native = (base64) => {
+  if (typeof Uint8Array.fromBase64 === "function") {
+    return Uint8Array.fromBase64(base64)
+    }
+  else 
+    return __toBinary(base64)
+}
+    `
+
+    src = src.replaceAll('__toBinary(', '__toBinary_native(')
+    src = src + new_fn
+    return src
+}
 
 
 if(import.meta.main) {
@@ -115,7 +131,9 @@ if(import.meta.main) {
         Deno.exit(1)
     }
 
-    const bundle_txt:string = output.outputFiles![0]!.text()
+    let bundle_txt:string = output.outputFiles![0]!.text()
+    bundle_txt = replace_to_binary_fn(bundle_txt)
+
     const outputpath: string = `${args.onnxfile}.js`
     Deno.writeTextFileSync(outputpath, bundle_txt)
     console.log(`Saved to ${outputpath}`)
