@@ -5,6 +5,11 @@ import type {
     CARROT_Meta,
 } from "./carrot-model.d.ts"
 
+// @deno-types="wasm-big-image-d-ts"
+import { 
+    read_image_size, 
+    type ImageSize 
+} from 'wasm-big-image'
 import { patchwise_inference } from './image_grid.ts'
 
 
@@ -15,9 +20,12 @@ class CARROT_CellsModel implements CARROT_Model {
         px_per_mm: number, 
         progress_callback?: (status: { i: number; n: number; }) => Promise<void> | void
     ): Promise<CARROT_Output | Error> {
-        console.log('CARROT-CELLS')
 
-        patchwise_inference(image)
+        const imagesize: ImageSize|Error = await read_image_size(image)
+        if(imagesize instanceof Error)
+            return imagesize as Error
+
+        //patchwise_inference(image)
 
         return new Error('TODO')
     }

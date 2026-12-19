@@ -18,6 +18,12 @@ function parse_cli_args(): CLI_Args|Error {
 
 
 async function main(args:CLI_Args): Promise<void|Error> {
+    if(! is_importable(args.modelfile))
+        return new Error(
+            `Path "${args.modelfile}" is not importable.` 
+            + 'You might need to add "./" or it doesnt exist.'
+        )
+        
     const modelmodule:typeof carrotmodelinterface = await import(args.modelfile)
 
     const model:carrotmodelinterface.CARROT_Model|Error = 
@@ -34,6 +40,14 @@ async function main(args:CLI_Args): Promise<void|Error> {
 }
 
 
+function is_importable(path: string): boolean {
+    if(!path.startsWith('./') && !path.startsWith('/'))
+        return false
+
+    return Deno.statSync(path).isFile
+}
+  
+
 
 
 if(import.meta.main) {
@@ -45,7 +59,7 @@ if(import.meta.main) {
 
     const status:Error|void = await main(args)
     if(status instanceof Error) {
-        console.log(status.message)
+        console.log(`ERROR: ${status.message}`)
         Deno.exit(1)
     }
     console.log('done')

@@ -41,28 +41,39 @@ function dirname(filepath:string): string {
 
 
 
-function copy_files_for_bundling(
-    entrypoint: string, 
-    onnxfile:   string, 
-    directory:  string
-): string {
-    Deno.mkdirSync(directory, {recursive:true})
+function copy_files_for_bundling( args: {
+    sourcedir: string,
+    onnxfile:  string,
+}): string|Error {
+    const stat:Deno.FileInfo = Deno.lstatSync(args.sourcedir)
+    if(!stat.isDirectory)
+        return new Error('Argument is not a directory')
 
-    const entrypoint_basename:string = entrypoint.split('/').reverse()[0]!
-    const new_entrypoint:string = `${directory}/${entrypoint_basename}`
-    Deno.copyFileSync(entrypoint, new_entrypoint)
+    const onnxdir:string   = dirname(args.onnxfile)
+    const uuid:string      = self.crypto.randomUUID()
+    const targetdir:string = `./${onnxdir}/${uuid}/`
+    Deno.mkdirSync(targetdir, {recursive:true})
 
-    const onnxfile_basename:string = onnxfile.split('/').reverse()[0]!
-    const new_onnxfile:string = `${directory}/${onnxfile_basename}`
-    Deno.copyFileSync(onnxfile, new_onnxfile)
+    for(const path of Deno.readDirSync(args.sourcedir)) {
+        if(path.isDirectory) 
+            return new Error(`Source directory contains subfolders. Not implemented.`)
+
+        const sourcepath = `${args.sourcedir}/${path.name}`
+        const targetpath = `${targetdir}/${path.name}`
+        Deno.copyFileSync(sourcepath, targetpath)
+    }
+
+    const onnxfile_basename:string = args.onnxfile.split('/').reverse()[0]!
+    const new_onnxfile:string = `${targetdir}/${onnxfile_basename}`
+    Deno.copyFileSync(args.onnxfile, new_onnxfile)
 
     const onnxbytes_ts_src:string = `
     export {default as onnxbytes} from './${onnxfile_basename}' with { type: "bytes" };
     `
-    const onnxbytes_ts:string = `${directory}/onnxbytes.ts`
+    const onnxbytes_ts:string = `${targetdir}/onnxbytes.ts`
     Deno.writeTextFileSync(onnxbytes_ts, onnxbytes_ts_src)
 
-    return new_entrypoint
+    return targetdir
 }
 
 function replace_to_binary_fn(src:string): string {
@@ -82,6 +93,10 @@ var __toBinary_native = (base64) => {
     return src
 }
 
+function _check_write_permissions(path:string):boolean {
+    return Deno.permissions.querySync({name:'write', path}).state == 'granted'
+}
+
 
 if(import.meta.main) {
     if(! await check_if_binary_imports_are_available()) {
@@ -94,34 +109,43 @@ if(import.meta.main) {
         Deno.exit(1)
     }
 
-    console.log('TODO: check write access before starting to bundle')
-
     const args:CLI_Args|Error = parse_cli_args()
     if(args instanceof Error) {
         console.log(args.message)
         Deno.exit(1)
     }
 
+    const onnxdir:string = dirname(args.onnxfile)
+    if(!_check_write_permissions(onnxdir)) {
+        console.log(`No write permissions for ${onnxdir}`)
+        Deno.exit(1)
+    }
+
+    const srcdir:string = import.meta.resolve('./src/ts/').replace('file://', '')
+
+    const bundledir:string|Error = copy_files_for_bundling({
+        sourcedir: srcdir,
+        onnxfile:  args.onnxfile,
+    })
+    if(bundledir instanceof Error) {
+        console.log(bundledir.message)
+        Deno.exit(1)
+    }
 
     const entrypoint:string = 
         args.modeltype == 'cells'
-        ? import.meta.resolve('./src/ts/carrot-cells.ts').replace('file://','')
-        : import.meta.resolve('./src/ts/carrot-treerings.ts').replace('file://','')
+        ? `${bundledir}/carrot-cells.ts`
+        : `${bundledir}/carrot-treerings.ts`
     
-    const uuid:string = self.crypto.randomUUID()
-    const directory:string = `./${dirname(args.onnxfile)}/${uuid}/`
-    const new_entrypoint:string = 
-        copy_files_for_bundling(entrypoint, args.onnxfile, directory)
-
 
     const output: Deno.bundle.Result = await Deno.bundle({
-        entrypoints: [new_entrypoint],
+        entrypoints: [entrypoint],
         platform:    "browser",
         minify:      false,
         write:       false,
         //sourcemap:   'inline'
     })
-    Deno.removeSync(directory, {recursive:true})
+    Deno.removeSync(bundledir, {recursive:true})
 
 
     if(!output.success || output.outputFiles?.length != 1) {
